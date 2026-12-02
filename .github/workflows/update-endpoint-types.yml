@@ -13,6 +13,11 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          # Keep the write token out of .git/config so npm ci, prettier and the
+          # typedoc plugins never run next to it. create-pull-request
+          # authenticates on its own.
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -67,6 +72,9 @@ jobs:
             echo "::error::Fetched endpoint type map is empty."
             exit 1
           fi
+
+      - name: Check the fetched file holds type declarations only
+        run: node .github/scripts/check-type-only.mjs libs/client/src/types/endpoints.ts
 
       - name: Format
         run: npx prettier --write libs/client/src/types/endpoints.ts
