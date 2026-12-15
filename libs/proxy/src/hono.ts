@@ -46,10 +46,10 @@ export function createRouteHandler({
         respondWith: (status, data) => {
           return context.json(data, status as StatusCode, responseHeaders);
         },
-        getHeaders: () => responseHeaders,
+        getHeaders: () => context.req.header(),
         getHeader: (name) => context.req.header(name),
         sendHeader: (name, value) => (responseHeaders[name] = value),
-        getRequestBody: async () => JSON.stringify(await context.req.json()),
+        getRequestBody: async () => context.req.text(),
         sendResponse: responsePassthrough,
         resolveApiKey,
       },
