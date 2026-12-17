@@ -91,3 +91,102 @@ describe("client.run headers", () => {
     ).rejects.toThrow("Timeout must be greater than 1 seconds");
   });
 });
+
+describe("client.subscribe streaming result", () => {
+  const submitUrl = "https://queue.fal.run/fal-ai/test";
+  const streamUrl = `${submitUrl}/requests/req_123/status/stream?logs=0&fal_response=true`;
+  const resultUrl = `${submitUrl}/requests/req_123`;
+  const completed = { status: "COMPLETED", request_id: "req_123" };
+  const output = { text: "hello 👋" };
+
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: {
+        "content-type": "application/json",
+        "x-fal-request-id": "req_123",
+      },
+    });
+
+  const eventStreamSplitInsideEmoji = (event: unknown) => {
+    const bytes = new TextEncoder().encode(
+      `data: ${JSON.stringify(event)}\n\n`,
+    );
+    const split = bytes.indexOf(0xf0) + 1;
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, split));
+          controller.enqueue(bytes.subarray(split));
+          controller.close();
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  };
+
+  const subscribe = (event: unknown, result?: Response) => {
+    const fetch = jest.fn(async (url: string) => {
+      if (url === submitUrl) {
+        return jsonResponse({ ...completed, status: "IN_QUEUE" });
+      }
+      if (url === streamUrl) {
+        return eventStreamSplitInsideEmoji(event);
+      }
+      if (url === resultUrl && result) {
+        return result;
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    const client = createFalClient({ credentials: "test-key", fetch });
+    const promise = client.subscribe("fal-ai/test", { mode: "streaming" });
+    const fetchedUrls = () => fetch.mock.calls.map(([url]) => url);
+    return { promise, fetchedUrls };
+  };
+
+  beforeEach(() => {
+    (dispatchRequest as jest.Mock).mockImplementation(
+      jest.requireActual("./request").dispatchRequest,
+    );
+  });
+
+  it("returns the result from the final event without a result GET", async () => {
+    const { promise, fetchedUrls } = subscribe({
+      ...completed,
+      response: output,
+      response_status: 200,
+    });
+
+    await expect(promise).resolves.toEqual({
+      data: output,
+      requestId: "req_123",
+    });
+    expect(fetchedUrls()).toEqual([submitUrl, streamUrl]);
+  });
+
+  it("gets the result when the final event has no response", async () => {
+    const { promise, fetchedUrls } = subscribe(completed, jsonResponse(output));
+
+    await expect(promise).resolves.toEqual({
+      data: output,
+      requestId: "req_123",
+    });
+    expect(fetchedUrls()).toEqual([submitUrl, streamUrl, resultUrl]);
+  });
+
+  it("gets the result to throw the same error when the response status is not 2xx", async () => {
+    const body = { detail: [{ loc: ["body", "prompt"], msg: "required" }] };
+    const { promise, fetchedUrls } = subscribe(
+      { ...completed, response: body, response_status: 422 },
+      jsonResponse(body, 422),
+    );
+
+    await expect(promise).rejects.toMatchObject({
+      name: "ValidationError",
+      status: 422,
+      body,
+      requestId: "req_123",
+    });
+    expect(fetchedUrls()).toEqual([submitUrl, streamUrl, resultUrl]);
+  });
+});

@@ -11,7 +11,7 @@ import {
 } from "./storage";
 import { createStreamingClient, StreamingClient } from "./streaming";
 import { EndpointType, InputType, OutputType } from "./types/client";
-import { Result, RunOptions } from "./types/common";
+import { CompletedQueueStatus, Result, RunOptions } from "./types/common";
 
 /**
  * The main client type, it provides access to simple API model usage,
@@ -139,7 +139,20 @@ export function createFalClient(userConfig: Config = {}): FalClient {
       if (options.onEnqueue) {
         options.onEnqueue(requestId);
       }
-      await queue.subscribeToStatus(endpointId, { requestId, ...options });
+      const {
+        response,
+        response_status: responseStatus = 0,
+      }: CompletedQueueStatus & {
+        response?: OutputType<typeof endpointId>;
+        response_status?: number;
+      } = await queue.subscribeToStatus(endpointId, { requestId, ...options });
+      if (
+        response !== undefined &&
+        responseStatus >= 200 &&
+        responseStatus < 300
+      ) {
+        return { data: response, requestId };
+      }
       return queue.result(endpointId, { requestId });
     },
   };

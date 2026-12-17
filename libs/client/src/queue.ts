@@ -448,6 +448,7 @@ export const createQueueClient = ({
 
       const queryParams = {
         logs: logs ? "1" : "0",
+        fal_response: "true",
       };
 
       const url = buildUrl(`${prefix}${appId.owner}/${appId.alias}`, {
@@ -604,7 +605,9 @@ export const createQueueClient = ({
           handleAbort();
           return;
         }
-        options.abortSignal?.addEventListener("abort", handleAbort, { once: true });
+        options.abortSignal?.addEventListener("abort", handleAbort, {
+          once: true,
+        });
         if (timeout) {
           timeoutId = setTimeout(() => {
             clearScheduledTasks();
@@ -638,7 +641,10 @@ export const createQueueClient = ({
               resolve(requestStatus);
               return;
             }
-            pollingTimeoutId = setTimeout(poll, nextDelay(requestStatus.status));
+            pollingTimeoutId = setTimeout(
+              poll,
+              nextDelay(requestStatus.status),
+            );
           } catch (error) {
             clearScheduledTasks();
             reject(error);
