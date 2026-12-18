@@ -131,7 +131,11 @@ describe("client.subscribe streaming result", () => {
         return jsonResponse({ ...completed, status: "IN_QUEUE" });
       }
       if (url === streamUrl) {
-        return eventStreamSplitInsideEmoji(event);
+        return event === undefined
+          ? new Response("", {
+              headers: { "content-type": "text/event-stream" },
+            })
+          : eventStreamSplitInsideEmoji(event);
       }
       if (url === resultUrl && result) {
         return result;
@@ -164,8 +168,11 @@ describe("client.subscribe streaming result", () => {
     expect(fetchedUrls()).toEqual([submitUrl, streamUrl]);
   });
 
-  it("gets the result when the final event has no response", async () => {
-    const { promise, fetchedUrls } = subscribe(completed, jsonResponse(output));
+  it.each([
+    ["the final event has no response", completed],
+    ["the stream ends with no event", undefined],
+  ])("gets the result when %s", async (_, event) => {
+    const { promise, fetchedUrls } = subscribe(event, jsonResponse(output));
 
     await expect(promise).resolves.toEqual({
       data: output,

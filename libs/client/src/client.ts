@@ -154,10 +154,10 @@ export function createFalClient(userConfig: Config = {}): FalClient {
       const {
         response,
         response_status: responseStatus = 0,
-      }: CompletedQueueStatus & {
+      }: Partial<CompletedQueueStatus> & {
         response?: OutputType<typeof endpointId>;
         response_status?: number;
-      } = await queue.subscribeToStatus(endpointId, statusOptions);
+      } = (await queue.subscribeToStatus(endpointId, statusOptions)) ?? {};
       if (
         response !== undefined &&
         responseStatus >= 200 &&
