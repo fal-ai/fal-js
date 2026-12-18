@@ -271,6 +271,10 @@ export type QueueStatusStreamOptions = QueueStatusOptions & {
   connectionMode?: StreamingConnectionMode;
 };
 
+export type IncludeResponseOption = {
+  includeResponse?: boolean;
+};
+
 // Queue operations benefit from more aggressive retry policies
 const QUEUE_RETRY_CONFIG: Partial<RetryOptions> = {
   maxRetries: 3,
@@ -441,13 +445,19 @@ export const createQueueClient = ({
 
     async streamStatus(
       endpointId: string,
-      { requestId, logs = false, connectionMode }: QueueStatusStreamOptions,
+      {
+        requestId,
+        logs = false,
+        connectionMode,
+        includeResponse = false,
+      }: QueueStatusStreamOptions & IncludeResponseOption,
     ): Promise<FalStream<unknown, QueueStatus>> {
       const appId = parseEndpointId(endpointId);
       const prefix = appId.namespace ? `${appId.namespace}/` : "";
 
       const queryParams = {
         logs: logs ? "1" : "0",
+        ...(includeResponse && { fal_response: "true" }),
       };
 
       const url = buildUrl(`${prefix}${appId.owner}/${appId.alias}`, {
@@ -466,7 +476,7 @@ export const createQueueClient = ({
 
     async subscribeToStatus(
       endpointId,
-      options,
+      options: QueueStatusSubscriptionOptions & IncludeResponseOption,
     ): Promise<CompletedQueueStatus> {
       const requestId = options.requestId;
       const timeout = options.timeout;
@@ -485,14 +495,17 @@ export const createQueueClient = ({
         if (abortSignal?.aborted) {
           throw abortReason();
         }
-        const status = await ref.streamStatus(endpointId, {
-          requestId,
-          logs: options.logs,
-          connectionMode:
-            "connectionMode" in options
-              ? (options.connectionMode as StreamingConnectionMode)
-              : undefined,
-        });
+        const streamOptions: QueueStatusStreamOptions & IncludeResponseOption =
+          {
+            requestId,
+            logs: options.logs,
+            connectionMode:
+              "connectionMode" in options
+                ? (options.connectionMode as StreamingConnectionMode)
+                : undefined,
+            includeResponse: options.includeResponse,
+          };
+        const status = await ref.streamStatus(endpointId, streamOptions);
         const logs: RequestLog[] = [];
         const races: Promise<never>[] = [];
         let onAbort: (() => void) | undefined;
@@ -604,7 +617,9 @@ export const createQueueClient = ({
           handleAbort();
           return;
         }
-        options.abortSignal?.addEventListener("abort", handleAbort, { once: true });
+        options.abortSignal?.addEventListener("abort", handleAbort, {
+          once: true,
+        });
         if (timeout) {
           timeoutId = setTimeout(() => {
             clearScheduledTasks();
@@ -638,7 +653,10 @@ export const createQueueClient = ({
               resolve(requestStatus);
               return;
             }
-            pollingTimeoutId = setTimeout(poll, nextDelay(requestStatus.status));
+            pollingTimeoutId = setTimeout(
+              poll,
+              nextDelay(requestStatus.status),
+            );
           } catch (error) {
             clearScheduledTasks();
             reject(error);

@@ -1,6 +1,12 @@
 import { Config, createConfig } from "./config";
 import { buildTagsHeaders, buildTimeoutHeaders } from "./headers";
-import { createQueueClient, QueueClient, QueueSubscribeOptions } from "./queue";
+import {
+  createQueueClient,
+  IncludeResponseOption,
+  QueueClient,
+  QueueStatusSubscriptionOptions,
+  QueueSubscribeOptions,
+} from "./queue";
 import { createRealtimeClient, RealtimeClient } from "./realtime";
 import { buildUrl, dispatchRequest } from "./request";
 import { resultResponseHandler } from "./response";
@@ -11,7 +17,7 @@ import {
 } from "./storage";
 import { createStreamingClient, StreamingClient } from "./streaming";
 import { EndpointType, InputType, OutputType } from "./types/client";
-import { Result, RunOptions } from "./types/common";
+import { CompletedQueueStatus, Result, RunOptions } from "./types/common";
 
 /**
  * The main client type, it provides access to simple API model usage,
@@ -139,7 +145,26 @@ export function createFalClient(userConfig: Config = {}): FalClient {
       if (options.onEnqueue) {
         options.onEnqueue(requestId);
       }
-      await queue.subscribeToStatus(endpointId, { requestId, ...options });
+      const statusOptions: QueueStatusSubscriptionOptions &
+        IncludeResponseOption = {
+        requestId,
+        ...options,
+        includeResponse: true,
+      };
+      const {
+        response,
+        response_status: responseStatus = 0,
+      }: Partial<CompletedQueueStatus> & {
+        response?: OutputType<typeof endpointId>;
+        response_status?: number;
+      } = (await queue.subscribeToStatus(endpointId, statusOptions)) ?? {};
+      if (
+        response !== undefined &&
+        responseStatus >= 200 &&
+        responseStatus < 300
+      ) {
+        return { data: response, requestId };
+      }
       return queue.result(endpointId, { requestId });
     },
   };
