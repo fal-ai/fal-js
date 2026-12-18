@@ -16,7 +16,7 @@ jest.mock("./request", () => {
   };
 });
 
-import { createFalClient } from "./client";
+import { createFalClient, type FalClient } from "./client";
 import { dispatchRequest } from "./request";
 
 describe("client.run headers", () => {
@@ -188,5 +188,33 @@ describe("client.subscribe streaming result", () => {
       requestId: "req_123",
     });
     expect(fetchedUrls()).toEqual([submitUrl, streamUrl, resultUrl]);
+  });
+
+  it.each([
+    [
+      "streamStatus",
+      (client: FalClient) =>
+        client.queue
+          .streamStatus("fal-ai/test", { requestId: "req_123" })
+          .then((stream) => stream.done()),
+    ],
+    [
+      "subscribeToStatus",
+      (client: FalClient) =>
+        client.queue.subscribeToStatus("fal-ai/test", {
+          requestId: "req_123",
+          mode: "streaming",
+        }),
+    ],
+  ])("does not ask for the result on a direct %s call", async (_, call) => {
+    const fetch = jest.fn<Promise<Response>, [string]>(async () =>
+      eventStreamSplitInsideEmoji(completed),
+    );
+
+    await call(createFalClient({ credentials: "test-key", fetch }));
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      `${resultUrl}/status/stream?logs=0`,
+    ]);
   });
 });

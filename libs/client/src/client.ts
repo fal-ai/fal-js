@@ -1,6 +1,12 @@
 import { Config, createConfig } from "./config";
 import { buildTagsHeaders, buildTimeoutHeaders } from "./headers";
-import { createQueueClient, QueueClient, QueueSubscribeOptions } from "./queue";
+import {
+  createQueueClient,
+  IncludeResponseOption,
+  QueueClient,
+  QueueStatusSubscriptionOptions,
+  QueueSubscribeOptions,
+} from "./queue";
 import { createRealtimeClient, RealtimeClient } from "./realtime";
 import { buildUrl, dispatchRequest } from "./request";
 import { resultResponseHandler } from "./response";
@@ -139,13 +145,19 @@ export function createFalClient(userConfig: Config = {}): FalClient {
       if (options.onEnqueue) {
         options.onEnqueue(requestId);
       }
+      const statusOptions: QueueStatusSubscriptionOptions &
+        IncludeResponseOption = {
+        requestId,
+        ...options,
+        includeResponse: true,
+      };
       const {
         response,
         response_status: responseStatus = 0,
       }: CompletedQueueStatus & {
         response?: OutputType<typeof endpointId>;
         response_status?: number;
-      } = await queue.subscribeToStatus(endpointId, { requestId, ...options });
+      } = await queue.subscribeToStatus(endpointId, statusOptions);
       if (
         response !== undefined &&
         responseStatus >= 200 &&
