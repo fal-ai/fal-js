@@ -134,6 +134,12 @@ export class FalStream<Input, Output> {
         query: options.queryParams,
       });
     this.options = options;
+    const externalSignal = options.signal;
+    let detachExternalSignal = () => undefined;
+    const settle = (complete: () => void) => {
+      detachExternalSignal();
+      complete();
+    };
     this.donePromise = new Promise<Output>((resolve, reject) => {
       if (this.streamClosed) {
         reject(
@@ -146,26 +152,36 @@ export class FalStream<Input, Output> {
         );
       }
       this.signal.addEventListener("abort", () => {
-        resolve(this.currentData ?? ({} as Output));
+        settle(() => resolve(this.currentData ?? ({} as Output)));
       });
       this.on("done", (data) => {
         this.streamClosed = true;
-        resolve(data);
+        settle(() => resolve(data));
       });
       this.on("error", (error) => {
         this.streamClosed = true;
-        reject(error);
+        settle(() => reject(error));
       });
     });
     // if a abort signal was passed, sync it with the internal one
-    if (options.signal) {
-      options.signal.addEventListener("abort", () => {
-        this.abortController.abort();
-      });
+    if (externalSignal) {
+      const onExternalAbort = () =>
+        this.abortController.abort(externalSignal.reason);
+      if (externalSignal.aborted) {
+        onExternalAbort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, {
+          once: true,
+        });
+        detachExternalSignal = () =>
+          externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
 
     // start the streaming request
-    this.start().catch(this.handleError);
+    if (!this.abortController.signal.aborted) {
+      this.start().catch(this.handleError);
+    }
   }
 
   private start = async () => {
