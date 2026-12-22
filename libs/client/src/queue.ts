@@ -250,7 +250,9 @@ type BaseQueueOptions = {
   requestId: string;
 
   /**
-   * The signal to abort the request.
+   * The signal to abort the local request. For queue subscriptions, aborting
+   * stops observing the request locally and rejects with the signal's reason;
+   * it does not cancel the queued request on the server.
    */
   abortSignal?: AbortSignal;
 };
@@ -441,7 +443,12 @@ export const createQueueClient = ({
 
     async streamStatus(
       endpointId: string,
-      { requestId, logs = false, connectionMode }: QueueStatusStreamOptions,
+      {
+        requestId,
+        logs = false,
+        connectionMode,
+        abortSignal,
+      }: QueueStatusStreamOptions,
     ): Promise<FalStream<unknown, QueueStatus>> {
       const appId = parseEndpointId(endpointId);
       const prefix = appId.namespace ? `${appId.namespace}/` : "";
@@ -461,6 +468,7 @@ export const createQueueClient = ({
         method: "get",
         connectionMode,
         queryParams,
+        signal: abortSignal,
       });
     },
 
@@ -485,63 +493,107 @@ export const createQueueClient = ({
         if (abortSignal?.aborted) {
           throw abortReason();
         }
-        const status = await ref.streamStatus(endpointId, {
-          requestId,
-          logs: options.logs,
-          connectionMode:
-            "connectionMode" in options
-              ? (options.connectionMode as StreamingConnectionMode)
-              : undefined,
-        });
+
         const logs: RequestLog[] = [];
-        const races: Promise<never>[] = [];
+        let status: FalStream<unknown, QueueStatus> | undefined;
+        let stopped = false;
+        let statusAborted = false;
+        let terminationError: unknown;
+        let rejectTermination: ((reason?: unknown) => void) | undefined;
         let onAbort: (() => void) | undefined;
+        const interrupted =
+          abortSignal || timeout
+            ? new Promise<never>((_, reject) => {
+                rejectTermination = reject;
+              })
+            : undefined;
+
+        const abortStatus = (target = status) => {
+          if (target && !statusAborted) {
+            statusAborted = true;
+            target.abort();
+          }
+        };
+        const stop = (error: unknown) => {
+          if (stopped) {
+            return;
+          }
+          stopped = true;
+          terminationError = error;
+          rejectTermination?.(error);
+          abortStatus();
+        };
+
         if (abortSignal) {
-          races.push(
-            new Promise<never>((_, reject) => {
-              onAbort = () => {
-                // Reject before aborting the stream: abort resolves status.done().
-                reject(abortReason());
-                status.abort();
-              };
-              abortSignal.addEventListener("abort", onAbort, { once: true });
-            }),
-          );
+          onAbort = () => stop(abortReason());
+          abortSignal.addEventListener("abort", onAbort, { once: true });
+          if (abortSignal.aborted) {
+            onAbort();
+          }
         }
         if (timeout) {
-          races.push(
-            new Promise<never>((_, reject) => {
-              timeoutId = setTimeout(() => {
-                reject(
-                  new Error(
-                    `Client timed out waiting for the request to complete after ${timeout}ms`,
-                  ),
-                );
-                status.abort();
-                ref.cancel(endpointId, { requestId }).catch(handleCancelError);
-              }, timeout);
-            }),
-          );
-        }
-        status.on("data", (data: QueueStatus) => {
-          if (options.onQueueUpdate) {
-            // accumulate logs to match previous polling behavior
-            if (
-              "logs" in data &&
-              Array.isArray(data.logs) &&
-              data.logs.length > 0
-            ) {
-              logs.push(...data.logs);
+          timeoutId = setTimeout(() => {
+            if (stopped) {
+              return;
             }
-            options.onQueueUpdate("logs" in data ? { ...data, logs } : data);
-          }
-        });
+            stop(
+              new Error(
+                `Client timed out waiting for the request to complete after ${timeout}ms`,
+              ),
+            );
+            ref.cancel(endpointId, { requestId }).catch(handleCancelError);
+          }, timeout);
+        }
+
         try {
-          const doneStatus = await (races.length > 0
-            ? Promise.race([status.done(), ...races])
+          const statusPromise = ref.streamStatus(endpointId, {
+            requestId,
+            logs: options.logs,
+            connectionMode:
+              "connectionMode" in options
+                ? (options.connectionMode as StreamingConnectionMode)
+                : undefined,
+            abortSignal,
+          });
+          // Cancellation or timeout can win while stream setup is pending.
+          // Consume a late setup result and abort the stream it acquired.
+          statusPromise.then(
+            (lateStatus) => {
+              if (stopped) {
+                abortStatus(lateStatus);
+              }
+            },
+            () => undefined,
+          );
+          status = await (interrupted
+            ? Promise.race([statusPromise, interrupted])
+            : statusPromise);
+          if (stopped) {
+            abortStatus();
+            throw terminationError;
+          }
+          status.on("data", (data: QueueStatus) => {
+            if (stopped) {
+              return;
+            }
+            if (options.onQueueUpdate) {
+              // accumulate logs to match previous polling behavior
+              if (
+                "logs" in data &&
+                Array.isArray(data.logs) &&
+                data.logs.length > 0
+              ) {
+                logs.push(...data.logs);
+              }
+              options.onQueueUpdate("logs" in data ? { ...data, logs } : data);
+            }
+          });
+          const doneStatus = await (interrupted
+            ? Promise.race([status.done(), interrupted])
             : status.done());
           return doneStatus as CompletedQueueStatus;
         } finally {
+          stopped = true;
           clearTimeout(timeoutId);
           if (onAbort) {
             abortSignal?.removeEventListener("abort", onAbort);
@@ -604,7 +656,9 @@ export const createQueueClient = ({
           handleAbort();
           return;
         }
-        options.abortSignal?.addEventListener("abort", handleAbort, { once: true });
+        options.abortSignal?.addEventListener("abort", handleAbort, {
+          once: true,
+        });
         if (timeout) {
           timeoutId = setTimeout(() => {
             clearScheduledTasks();
@@ -638,7 +692,10 @@ export const createQueueClient = ({
               resolve(requestStatus);
               return;
             }
-            pollingTimeoutId = setTimeout(poll, nextDelay(requestStatus.status));
+            pollingTimeoutId = setTimeout(
+              poll,
+              nextDelay(requestStatus.status),
+            );
           } catch (error) {
             clearScheduledTasks();
             reject(error);

@@ -2,11 +2,12 @@ import { createConfig, type RequiredConfig } from "./config";
 import {
   createQueueClient,
   pollDelays,
-  type PollBackoff,
   resolvePollBackoff,
+  type PollBackoff,
   type QueueStatusSubscriptionOptions,
 } from "./queue";
 import type { StorageClient } from "./storage";
+import type { QueueStatus } from "./types/common";
 
 jest.mock("./request", () => {
   const actual = jest.requireActual("./request");
@@ -38,7 +39,9 @@ describe("pollDelays", () => {
   });
 
   it("keeps jitter within bounds", () => {
-    const first = new Set(Array.from({ length: 100 }, () => take(defaults, 1)[0]));
+    const first = new Set(
+      Array.from({ length: 100 }, () => take(defaults, 1)[0]),
+    );
     expect(first.size).toBeGreaterThan(1);
     for (const delay of first) {
       expect(delay).toBeGreaterThanOrEqual(200);
@@ -50,7 +53,9 @@ describe("pollDelays", () => {
   });
 
   it("treats explicitly undefined fields as defaults", () => {
-    expect(resolvePollBackoff({ initial: undefined, jitter: 0 })).toEqual(noJitter);
+    expect(resolvePollBackoff({ initial: undefined, jitter: 0 })).toEqual(
+      noJitter,
+    );
   });
 
   it.each([
@@ -59,16 +64,17 @@ describe("pollDelays", () => {
     { maximum: Infinity },
     { multiplier: 0.9 },
     { jitter: 1.5 },
-  ])(
-    "rejects invalid parameters %o",
-    (overrides) => {
-      expect(() => resolvePollBackoff(overrides)).toThrow("pollBackoff requires");
-    },
-  );
+  ])("rejects invalid parameters %o", (overrides) => {
+    expect(() => resolvePollBackoff(overrides)).toThrow("pollBackoff requires");
+  });
 });
 
 describe("queue.subscribeToStatus polling", () => {
-  const inQueue = { status: "IN_QUEUE", request_id: "req_123", queue_position: 1 };
+  const inQueue = {
+    status: "IN_QUEUE",
+    request_id: "req_123",
+    queue_position: 1,
+  };
   const completed = { status: "COMPLETED", request_id: "req_123" };
   const config = createConfig({ credentials: "test-key" });
   const storage: StorageClient = {
@@ -122,7 +128,11 @@ describe("queue.subscribeToStatus polling", () => {
     jest.runOnlyPendingTimers();
 
     await expect(result).resolves.toEqual(completed);
-    expect(onQueueUpdate.mock.calls).toEqual([[inQueue], [inQueue], [completed]]);
+    expect(onQueueUpdate.mock.calls).toEqual([
+      [inQueue],
+      [inQueue],
+      [completed],
+    ]);
   });
 
   it.each([undefined, 500])(
@@ -161,7 +171,9 @@ describe("queue.subscribeToStatus polling", () => {
       }
 
       await expect(result).resolves.toEqual(completed);
-      expect(onQueueUpdate.mock.calls).toEqual(statuses.map((status) => [status]));
+      expect(onQueueUpdate.mock.calls).toEqual(
+        statuses.map((status) => [status]),
+      );
       expect(scheduled).toHaveBeenCalledTimes(6);
       expect(jest.getTimerCount()).toBe(0);
     },
@@ -170,7 +182,10 @@ describe("queue.subscribeToStatus polling", () => {
   it("uses a fixed pollInterval and ignores pollBackoff, even an invalid one", async () => {
     dispatch.mockResolvedValueOnce(inQueue).mockResolvedValueOnce(completed);
 
-    const result = subscribe({ pollInterval: 500, pollBackoff: { initial: 0 } });
+    const result = subscribe({
+      pollInterval: 500,
+      pollBackoff: { initial: 0 },
+    });
     await settle();
     expect(lastDelay()).toBe(500);
     jest.runOnlyPendingTimers();
@@ -265,28 +280,62 @@ describe("queue.subscribeToStatus streaming", () => {
     transformInput: jest.fn(),
   };
   const settle = () => new Promise(setImmediate);
+  const outcome = (promise: Promise<unknown>) =>
+    Promise.race([
+      promise.then(
+        () => ({ kind: "resolved" as const }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      ),
+      new Promise<{ kind: "pending" }>((resolve) =>
+        setImmediate(() => resolve({ kind: "pending" })),
+      ),
+    ]);
 
   // Mirrors FalStream: aborting resolves done() with the last status seen.
   const fakeStream = () => {
     const controller = new AbortController();
     let complete: (value: unknown) => void = () => undefined;
-    const done = new Promise((resolve) => {
+    let reject: (error: unknown) => void = () => undefined;
+    const done = new Promise((resolve, rejectPromise) => {
       complete = resolve;
+      reject = rejectPromise;
     });
+    const dataListeners: Array<(value: QueueStatus) => void> = [];
+    let aborts = 0;
     controller.signal.addEventListener("abort", () =>
       complete({ status: "IN_PROGRESS", request_id: "req_123" }),
     );
     return {
-      on: jest.fn(),
+      on: jest.fn((type: string, listener: (value: QueueStatus) => void) => {
+        if (type === "data") {
+          dataListeners.push(listener);
+        }
+      }),
       done: () => done,
-      abort: () => controller.abort(),
+      abort: () => {
+        aborts++;
+        controller.abort();
+      },
       complete: (value: unknown) => complete(value),
+      reject: (error: unknown) => reject(error),
+      emitData: (value: QueueStatus) => {
+        for (const listener of [...dataListeners]) {
+          listener(value);
+        }
+      },
+      get aborts() {
+        return aborts;
+      },
     };
   };
 
   const subscribe = (
     stream: ReturnType<typeof fakeStream>,
-    overrides: { timeout?: number; abortSignal?: AbortSignal } = {
+    overrides: {
+      timeout?: number;
+      abortSignal?: AbortSignal;
+      onQueueUpdate?: (status: QueueStatus) => void;
+    } = {
       timeout: 1000,
     },
   ) => {
@@ -369,6 +418,209 @@ describe("queue.subscribeToStatus streaming", () => {
 
     await assertion;
     // Abort stops watching; it does not cancel the request on the server.
+    expect(cancel).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("rejects promptly when aborted during pending stream setup and aborts the late stream", async () => {
+    const controller = new AbortController();
+    const reason = new Error("stop during setup");
+    const stream = fakeStream();
+    let release: () => void = () => undefined;
+    const queue = createQueueClient({ config, storage });
+    jest.spyOn(queue, "streamStatus").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(stream as never);
+        }),
+    );
+    const cancel = jest.spyOn(queue, "cancel").mockResolvedValue();
+    const result = queue.subscribeToStatus("fal-ai/test", {
+      requestId: "req_123",
+      mode: "streaming",
+      abortSignal: controller.signal,
+    });
+
+    controller.abort(reason);
+    const state = await outcome(result);
+    release();
+    try {
+      expect(state).toEqual({ kind: "rejected", error: reason });
+      await settle();
+      expect(stream.aborts).toBe(1);
+      expect(stream.on).not.toHaveBeenCalled();
+      expect(cancel).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      stream.complete({ status: "COMPLETED", request_id: "req_123" });
+      await settle();
+    }
+  });
+
+  it("rejects with the abort reason if a pending stream was already complete when setup resumed", async () => {
+    const controller = new AbortController();
+    const reason = new Error("abort inside factory");
+    const stream = fakeStream();
+    stream.complete({ status: "COMPLETED", request_id: "req_123" });
+    const queue = createQueueClient({ config, storage });
+    jest.spyOn(queue, "streamStatus").mockImplementation(async () => {
+      controller.abort(reason);
+      return stream as never;
+    });
+    const cancel = jest.spyOn(queue, "cancel").mockResolvedValue();
+
+    const state = await outcome(
+      queue.subscribeToStatus("fal-ai/test", {
+        requestId: "req_123",
+        mode: "streaming",
+        timeout: 1000,
+        abortSignal: controller.signal,
+      }),
+    );
+
+    expect(state).toEqual({ kind: "rejected", error: reason });
+    expect(stream.aborts).toBe(1);
+    expect(stream.on).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("starts the timeout during stream setup and aborts a stream acquired later", async () => {
+    const stream = fakeStream();
+    let release: () => void = () => undefined;
+    const queue = createQueueClient({ config, storage });
+    jest.spyOn(queue, "streamStatus").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(stream as never);
+        }),
+    );
+    const cancel = jest.spyOn(queue, "cancel").mockResolvedValue();
+    const result = queue.subscribeToStatus("fal-ai/test", {
+      requestId: "req_123",
+      mode: "streaming",
+      timeout: 1000,
+    });
+
+    expect(await outcome(result)).toEqual({ kind: "pending" });
+    jest.advanceTimersByTime(1000);
+    const state = await outcome(result);
+    release();
+    try {
+      expect(state).toMatchObject({
+        kind: "rejected",
+        error: {
+          message:
+            "Client timed out waiting for the request to complete after 1000ms",
+        },
+      });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledWith("fal-ai/test", {
+        requestId: "req_123",
+      });
+      await settle();
+      expect(stream.aborts).toBe(1);
+      expect(stream.on).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      stream.complete({ status: "COMPLETED", request_id: "req_123" });
+      await settle();
+    }
+  });
+
+  it.each(["abort", "timeout"] as const)(
+    "ignores status updates that arrive after %s",
+    async (termination) => {
+      const controller = new AbortController();
+      const reason = new Error("stop updates");
+      const updates: QueueStatus[] = [];
+      const stream = fakeStream();
+      const { result, cancel } = subscribe(stream, {
+        abortSignal: controller.signal,
+        timeout: 1000,
+        onQueueUpdate: (status) => updates.push(status),
+      });
+      await settle();
+
+      if (termination === "abort") {
+        controller.abort(reason);
+      } else {
+        jest.advanceTimersByTime(1000);
+      }
+      await (termination === "abort"
+        ? expect(result).rejects.toBe(reason)
+        : expect(result).rejects.toThrow("Client timed out"));
+
+      stream.emitData({
+        status: "IN_PROGRESS",
+        request_id: "req_123",
+        response_url: "https://queue.fal.run/fal-ai/test/requests/req_123",
+        status_url: "https://queue.fal.run/fal-ai/test/requests/req_123/status",
+        cancel_url: "https://queue.fal.run/fal-ai/test/requests/req_123/cancel",
+        logs: [],
+      });
+      expect(updates).toEqual([]);
+      if (termination === "abort") {
+        expect(cancel).not.toHaveBeenCalled();
+      } else {
+        expect(cancel).toHaveBeenCalledTimes(1);
+      }
+      expect(jest.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("ignores an abort after the stream completed and clears its listener", async () => {
+    const controller = new AbortController();
+    const stream = fakeStream();
+    const { result, cancel } = subscribe(stream, {
+      abortSignal: controller.signal,
+      timeout: 60_000,
+    });
+    await settle();
+
+    const completed = { status: "COMPLETED", request_id: "req_123" };
+    stream.complete(completed);
+    await expect(result).resolves.toEqual(completed);
+    controller.abort(new Error("too late"));
+    await settle();
+
+    expect(stream.aborts).toBe(0);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("propagates stream failures and removes the timeout and abort listener", async () => {
+    const controller = new AbortController();
+    const stream = fakeStream();
+    const { result, cancel } = subscribe(stream, {
+      abortSignal: controller.signal,
+      timeout: 60_000,
+    });
+    await settle();
+
+    const failure = new Error("stream connection reset");
+    stream.reject(failure);
+    await expect(result).rejects.toBe(failure);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+    controller.abort(new Error("after failure"));
+    await settle();
+    expect(stream.aborts).toBe(0);
+  });
+
+  it("preserves stream setup failures and clears the timeout", async () => {
+    const failure = new Error("stream setup failed");
+    const queue = createQueueClient({ config, storage });
+    jest.spyOn(queue, "streamStatus").mockRejectedValue(failure);
+    const cancel = jest.spyOn(queue, "cancel").mockResolvedValue();
+
+    await expect(
+      queue.subscribeToStatus("fal-ai/test", {
+        requestId: "req_123",
+        mode: "streaming",
+        timeout: 1000,
+      }),
+    ).rejects.toBe(failure);
     expect(cancel).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(0);
   });

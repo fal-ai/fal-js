@@ -140,7 +140,10 @@ export function createFalClient(userConfig: Config = {}): FalClient {
         options.onEnqueue(requestId);
       }
       await queue.subscribeToStatus(endpointId, { requestId, ...options });
-      return queue.result(endpointId, { requestId });
+      return queue.result(endpointId, {
+        requestId,
+        abortSignal: options.abortSignal,
+      });
     },
   };
   return client;

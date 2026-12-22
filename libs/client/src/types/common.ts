@@ -26,7 +26,10 @@ export type RunOptions<Input> = {
   readonly method?: "get" | "post" | "put" | "delete" | string;
 
   /**
-   * The abort signal to cancel the request.
+   * The abort signal to cancel the local request or stream subscription.
+   * For queue subscriptions, aborting stops observing the request locally and
+   * rejects with the signal's reason; it does not cancel the queued request on
+   * the server.
    */
   readonly abortSignal?: AbortSignal;
 
