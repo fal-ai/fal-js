@@ -1,6 +1,11 @@
 import { Config, createConfig } from "./config";
 import { buildTagsHeaders, buildTimeoutHeaders } from "./headers";
-import { createQueueClient, QueueClient, QueueSubscribeOptions } from "./queue";
+import {
+  createQueueClient,
+  QueueClient,
+  QueueSubscribeOptions,
+  resolvePollBackoff,
+} from "./queue";
 import { createRealtimeClient, RealtimeClient } from "./realtime";
 import { buildUrl, dispatchRequest } from "./request";
 import { resultResponseHandler } from "./response";
@@ -135,6 +140,14 @@ export function createFalClient(userConfig: Config = {}): FalClient {
       });
     },
     subscribe: async (endpointId, options) => {
+      // Validate before submit can upload inputs or enqueue a job.
+      if (
+        options.mode !== "streaming" &&
+        typeof options.pollInterval !== "number" &&
+        options.pollBackoff
+      ) {
+        resolvePollBackoff(options.pollBackoff);
+      }
       const { request_id: requestId } = await queue.submit(endpointId, options);
       if (options.onEnqueue) {
         options.onEnqueue(requestId);

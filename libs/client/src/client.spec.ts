@@ -19,6 +19,42 @@ jest.mock("./request", () => {
 import { createFalClient } from "./client";
 import { dispatchRequest } from "./request";
 
+describe("client.subscribe", () => {
+  const dispatch = dispatchRequest as jest.Mock;
+
+  beforeEach(() => {
+    dispatch.mockReset().mockResolvedValueOnce({ request_id: "req_123" });
+  });
+
+  it("rejects invalid polling backoff before submitting a job", async () => {
+    const onEnqueue = jest.fn();
+    await expect(
+      createFalClient().subscribe("fal-ai/test", {
+        input: { prompt: "hello" },
+        pollBackoff: { initial: 0 },
+        onEnqueue,
+      }),
+    ).rejects.toThrow("pollBackoff requires");
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(onEnqueue).not.toHaveBeenCalled();
+  });
+
+  it("ignores invalid backoff when a fixed interval is set", async () => {
+    const result = { requestId: "req_123", data: { value: 42 } };
+    dispatch
+      .mockResolvedValueOnce({ status: "COMPLETED" })
+      .mockResolvedValueOnce(result);
+
+    await expect(
+      createFalClient().subscribe("fal-ai/test", {
+        pollInterval: 0,
+        pollBackoff: { initial: 0 },
+      }),
+    ).resolves.toEqual(result);
+  });
+});
+
 describe("client.run headers", () => {
   beforeEach(() => {
     (dispatchRequest as jest.Mock).mockReset();
