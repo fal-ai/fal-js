@@ -1,10 +1,11 @@
+import type { json as remixJson } from "@remix-run/node";
 import { createProxy } from "./remix";
 
-const json = (data: unknown, init?: { status?: number; headers?: Headers }) => ({
+const json = ((data: unknown, init?: { status?: number; headers?: Headers }) => ({
   data,
   status: init?.status ?? 200,
   headers: init?.headers ?? new Headers(),
-});
+})) as unknown as typeof remixJson;
 
 describe("remix proxy", () => {
   let fetchSpy: jest.SpyInstance;
