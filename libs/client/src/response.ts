@@ -59,6 +59,9 @@ export class ValidationError extends ApiError<ValidationErrorBody> {
   get fieldErrors(): ValidationErrorInfo[] {
     // NOTE: this is a hack to support both FastAPI/Pydantic errors
     // and some custom 422 errors that might not be in the Pydantic format.
+    if (!this.body || typeof this.body !== "object") {
+      return [];
+    }
     if (typeof this.body.detail === "string") {
       return [
         {
@@ -89,9 +92,13 @@ export async function defaultResponseHandler<Output>(
   if (!response.ok) {
     if (contentType.includes("application/json")) {
       const body = await response.json();
+      const message =
+        body && typeof body === "object" && "message" in body && body.message
+          ? body.message
+          : statusText;
       const ErrorType = status === 422 ? ValidationError : ApiError;
       throw new ErrorType({
-        message: body.message || statusText,
+        message,
         status,
         body,
         requestId,
