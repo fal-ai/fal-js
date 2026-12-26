@@ -286,7 +286,10 @@ describe("queue.subscribeToStatus streaming", () => {
 
   const subscribe = (
     stream: ReturnType<typeof fakeStream>,
-    overrides: { timeout?: number; abortSignal?: AbortSignal } = {
+    overrides: Pick<
+      QueueStatusSubscriptionOptions,
+      "timeout" | "abortSignal" | "logs" | "onQueueUpdate"
+    > = {
       timeout: 1000,
     },
   ) => {
@@ -308,6 +311,29 @@ describe("queue.subscribeToStatus streaming", () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  it("keeps earlier log snapshots intact as more messages arrive", async () => {
+    const stream = fakeStream();
+    const onQueueUpdate = jest.fn();
+    const { result } = subscribe(stream, { logs: true, onQueueUpdate });
+    await settle();
+
+    const [, emit] = stream.on.mock.calls.find(([event]) => event === "data");
+    const first = { message: "starting" };
+    const second = { message: "rendering" };
+    const completed = { status: "COMPLETED", request_id: "req_123", logs: [] };
+    emit({ status: "IN_PROGRESS", request_id: "req_123", logs: [first] });
+    emit({ status: "IN_PROGRESS", request_id: "req_123", logs: [second] });
+    emit(completed);
+    stream.complete(completed);
+    await expect(result).resolves.toEqual(completed);
+
+    expect(onQueueUpdate.mock.calls.map(([update]) => update.logs)).toEqual([
+      [first],
+      [first, second],
+      [first, second],
+    ]);
   });
 
   it("rejects with the timeout error instead of throwing from the timer", async () => {
