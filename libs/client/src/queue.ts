@@ -533,7 +533,10 @@ export const createQueueClient = ({
             ) {
               logs.push(...data.logs);
             }
-            options.onQueueUpdate("logs" in data ? { ...data, logs } : data);
+            // Keep later appends from changing a previously delivered update.
+            options.onQueueUpdate(
+              "logs" in data ? { ...data, logs: logs.slice() } : data,
+            );
           }
         });
         try {
