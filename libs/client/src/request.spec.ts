@@ -111,6 +111,38 @@ describe("buildUrl", () => {
   });
 });
 
+describe("GET requests with file inputs", () => {
+  it.each(["run", "queue.submit"])(
+    "%s sends the uploaded URL in the query string",
+    async (operation) => {
+      const { calls, fetch } = recordingFetch();
+      const client = createFalClient({ credentials: "test-key", fetch });
+      const fileUrl = "https://cdn.test/image.png?width=32&height=32";
+      const file = new Blob(["image"], { type: "image/png" });
+      const upload = jest
+        .spyOn(client.storage, "upload")
+        .mockResolvedValue(fileUrl);
+      const options = {
+        method: "GET",
+        input: { image: file, prompt: "a cat" },
+      };
+
+      if (operation === "run") {
+        await client.run("test/describe", options);
+      } else {
+        await client.queue.submit("test/describe", options);
+      }
+
+      expect(upload).toHaveBeenCalledWith(file);
+      expect(calls).toHaveLength(1);
+      const params = new URL(calls[0].url).searchParams;
+      expect(params.get("image")).toBe(fileUrl);
+      expect(params.get("prompt")).toBe("a cat");
+      expect(options.input.image).toBe(file);
+    },
+  );
+});
+
 describe("client.run", () => {
   it.each(INVALID_SUBDOMAINS)(
     "does not send a request for the subdomain %j",
