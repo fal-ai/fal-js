@@ -112,7 +112,7 @@ export function createFalClient(userConfig: Config = {}): FalClient {
         : undefined;
       return dispatchRequest<InputType<Id>, Result<OutputType<Id>>>({
         method: options.method,
-        targetUrl: buildUrl(endpointId, options),
+        targetUrl: buildUrl(endpointId, { ...options, input }),
         input: input as InputType<Id>,
         // TODO: consider supporting custom headers in fal.run() as well
         headers: {

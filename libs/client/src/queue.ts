@@ -399,6 +399,7 @@ export const createQueueClient = ({
         method: options.method,
         targetUrl: buildUrl(endpointId, {
           ...runOptions,
+          input,
           subdomain: "queue",
           query: webhookUrl ? { fal_webhook: webhookUrl } : undefined,
         }),
