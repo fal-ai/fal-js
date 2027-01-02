@@ -326,6 +326,23 @@ describe("queue.subscribeToStatus streaming", () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it.each([undefined, "IN_QUEUE", "IN_PROGRESS"])(
+    "rejects when the stream ends before completion (last status: %s)",
+    async (status) => {
+      const stream = fakeStream();
+      const { result, cancel } = subscribe(stream);
+      await settle();
+
+      stream.complete(status && { status, request_id: "req_123" });
+
+      await expect(result).rejects.toThrow(
+        "Status stream ended before request req_123 completed",
+      );
+      expect(cancel).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    },
+  );
+
   it("clears the timeout when the stream completes first", async () => {
     const stream = fakeStream();
     const { result, cancel } = subscribe(stream);

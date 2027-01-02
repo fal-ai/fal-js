@@ -540,7 +540,13 @@ export const createQueueClient = ({
           const doneStatus = await (races.length > 0
             ? Promise.race([status.done(), ...races])
             : status.done());
-          return doneStatus as CompletedQueueStatus;
+          // A clean SSE disconnect can leave the last event non-terminal.
+          if (doneStatus?.status !== "COMPLETED") {
+            throw new Error(
+              `Status stream ended before request ${requestId} completed`,
+            );
+          }
+          return doneStatus;
         } finally {
           clearTimeout(timeoutId);
           if (onAbort) {
